@@ -36,6 +36,14 @@ Hardware:
 * IR LED (from my parts box)
 * PN2222 transistor (from my parts box)
 
+## GREMLIN
+
+[gremlin.yaml](gremlin.yaml) runs HDMI-CEC, infrared and a Bluetooth proxy on
+the Rev A ESP32-S3 board. Use ESPHome 2026.8.2 or later and the included
+[HDMI-CEC component](vendor/Palakis/UPSTREAM.md) for the board's external pull-up.
+Set `cec_physical_address` for your HDMI port (default HDMI 4). Disconnect the
+old IR blaster first because both devices use CEC logical address 5.
+
 ## Basement Fan
 
 Small DC exhaust blower fan to exhaust fumes from my basement. I use this to extract fumes from my solder station and other burn-y tools.

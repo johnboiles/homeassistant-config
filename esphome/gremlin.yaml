@@ -1,0 +1,287 @@
+# GREMLIN Rev A: operational replacement for ir-blaster.
+# CEC replies and amplifier NEC commands match ir-blaster.yaml.
+# Disconnect the old CEC device before using the same logical address.
+substitutions:
+  name: gremlin
+  friendly_name: GREMLIN
+  # Revision A assignments agreed with the PCB netlist.
+  cec_gpio: GPIO4
+  tx_trs_gpio: GPIO5
+  tx_pod_gpio: GPIO6
+  rx_trs_gpio: GPIO7
+  ir_fault_gpio: GPIO9
+  tx_trs_inverted: "false"
+  tx_pod_inverted: "false"
+  # 4.0.0.0 is only correct when directly connected to TV HDMI port 4.
+  cec_physical_address: "0x4000"
+  cec_logical_address: "0x05"
+  # Existing amplifier commands use the TRS emitter; choose ir_tx_pod if desired.
+  audio_transmitter_id: ir_tx_trs
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  min_version: 2026.8.2
+  includes:
+    - <driver/gpio.h>
+
+packages:
+  common: !include common/common.yaml
+
+esp32:
+  variant: esp32s3
+  flash_size: 8MB
+  framework:
+    type: esp-idf
+
+# ESP32-S3-MINI-1-N8 has 8 MB flash and no PSRAM.
+# Native USB D-/D+ use GPIO19/GPIO20, reserved by the PCB.
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+  baud_rate: 115200
+  level: DEBUG
+  logs:
+    hdmi_cec: DEBUG
+    wifi: INFO
+    api: INFO
+    api.connection: INFO
+    esp32_ble_tracker: INFO
+    bluetooth_proxy: INFO
+    remote_transmitter: INFO
+
+# CEC-to-IR continues to work when Wi-Fi/Home Assistant is unavailable.
+wifi:
+  reboot_timeout: 0s
+
+api:
+  reboot_timeout: 0s
+  actions:
+    # Preserve the existing custom API action names and parameter formats.
+    - action: transmit_nec
+      variables:
+        address: int
+        command: int
+      then:
+        - remote_transmitter.transmit_nec:
+            transmitter_id: ${audio_transmitter_id}
+            address: !lambda return address;
+            command: !lambda return command;
+    - action: transmit_nec_string
+      variables:
+        address: int
+        command: string
+      then:
+        - remote_transmitter.transmit_nec:
+            transmitter_id: ${audio_transmitter_id}
+            address: !lambda return address;
+            command: !lambda return static_cast<int>(strtol(command.c_str(), nullptr, 16));
+    - action: transmit_raw
+      variables:
+        code: int[]
+        carrier_frequency: float
+      then:
+        - remote_transmitter.transmit_raw:
+            transmitter_id: ${audio_transmitter_id}
+            code: !lambda return code;
+            carrier_frequency: !lambda return carrier_frequency;
+    - action: transmit_raw_repeat
+      variables:
+        code: int[]
+        carrier_frequency: float
+        repeat_times: int
+        repeat_wait_time_us: int
+      then:
+        - remote_transmitter.transmit_raw:
+            transmitter_id: ${audio_transmitter_id}
+            code: !lambda return code;
+            carrier_frequency: !lambda return carrier_frequency;
+            repeat:
+              times: !lambda return repeat_times;
+              wait_time: !lambda return repeat_wait_time_us;
+
+esp32_ble_tracker:
+
+bluetooth_proxy:
+  active: true
+  connection_slots: 3
+
+remote_transmitter:
+  - id: ir_tx_trs
+    pin:
+      number: ${tx_trs_gpio}
+      inverted: ${tx_trs_inverted}
+    carrier_duty_percent: 50%
+    non_blocking: true
+    rmt_symbols: 48
+    eot_level: false
+  - id: ir_tx_pod
+    pin:
+      number: ${tx_pod_gpio}
+      inverted: ${tx_pod_inverted}
+    carrier_duty_percent: 50%
+    non_blocking: true
+    rmt_symbols: 48
+    eot_level: false
+
+# HERFAIR IR IN rework: tip=VCC, ring=signal, sleeve=GND; 3.3V selected.
+# U5 is noninverting; the demodulated receiver output is active LOW.
+# GPIO21 (pod receiver) remains unused. Reception does not retransmit commands.
+globals:
+  - id: ir_rx_frame_count
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+remote_receiver:
+  - id: ir_rx_trs
+    pin:
+      number: ${rx_trs_gpio}
+      inverted: true
+      mode:
+        input: true
+        pullup: false
+    tolerance: 25%
+    filter: 50us
+    idle: 10ms
+    buffer_size: 2kb
+    rmt_symbols: 48
+    dump: all
+    on_raw:
+      then:
+        - lambda: |-
+            id(ir_rx_frame_count)++;
+            ESP_LOGI("ir_rx_test", "IR_IN frame=%lu edges=%u", static_cast<unsigned long>(id(ir_rx_frame_count)), static_cast<unsigned>(x.size()));
+
+# Bring-up status: HIGH at idle alone does not establish that a receiver works.
+interval:
+  - interval: 15s
+    then:
+      - lambda: |-
+          ESP_LOGI("ir_rx_test", "RX health: raw_GPIO7=%d FAULT9=%d RMT_failed=%d frames=%lu", gpio_get_level(GPIO_NUM_7), gpio_get_level(GPIO_NUM_9), id(ir_rx_trs).is_failed(), static_cast<unsigned long>(id(ir_rx_frame_count)));
+
+# ESPHome's experimental IR proxy API: each entity is TX or RX, not both.
+infrared:
+  - platform: ir_rf_proxy
+    name: TRS IR Transmitter
+    remote_transmitter_id: ir_tx_trs
+  - platform: ir_rf_proxy
+    name: Pod IR Transmitter
+    remote_transmitter_id: ir_tx_pod
+  - platform: ir_rf_proxy
+    name: TRS IR Receiver
+    remote_receiver_id: ir_rx_trs
+    receiver_frequency: 38kHz
+
+external_components:
+  - source:
+      type: local
+      path: vendor/Palakis/components
+    components: [hdmi_cec]
+
+hdmi_cec:
+  id: cec
+  address: ${cec_logical_address}
+  physical_address: ${cec_physical_address}
+  pin:
+    number: ${cec_gpio}
+    mode:
+      input: true
+      output: true
+      open_drain: true
+      pullup: false
+  osd_name: IR
+  # Retain the existing setup's audio-system behavior. This does not receive
+  # ARC audio and logical address 5 must not be shared with a real soundbar.
+  on_message:
+    - opcode: 0xC3
+      then:
+        - hdmi_cec.send:
+            destination: 0x0
+            data: [0xC1]
+    - opcode: 0x70
+      then:
+        - hdmi_cec.send:
+            destination: 0xF
+            data: [0x72, 0x01]
+    - opcode: 0x7D
+      then:
+        - hdmi_cec.send:
+            destination: 0x0
+            data: [0x7E, 0x01]
+    - opcode: 0x46
+      then:
+        - hdmi_cec.send:
+            destination: 0x0
+            data: [0x47, 0x65, 0x73, 0x70, 0x68, 0x6F, 0x6D, 0x65]
+    - opcode: 0x8C
+      then:
+        # Legacy vendor-ID response retained for parity with the working YAML.
+        - hdmi_cec.send:
+            destination: 0xF
+            data: [0x87, 0x00, 0x15, 0x82]
+    - data: [0x44, 0x41]
+      then:
+        - logger.log:
+            level: INFO
+            format: "CEC -> IR: volume up"
+        - remote_transmitter.transmit_nec:
+            transmitter_id: ${audio_transmitter_id}
+            address: 0xFF00
+            command: 0xBE41
+    - data: [0x44, 0x42]
+      then:
+        - logger.log:
+            level: INFO
+            format: "CEC -> IR: volume down"
+        - remote_transmitter.transmit_nec:
+            transmitter_id: ${audio_transmitter_id}
+            address: 0xFF00
+            command: 0xBA45
+    - data: [0x44, 0x43]
+      then:
+        - logger.log:
+            level: INFO
+            format: "CEC -> IR: mute"
+        - remote_transmitter.transmit_nec:
+            transmitter_id: ${audio_transmitter_id}
+            address: 0xFF00
+            command: 0xB748
+
+button:
+  - platform: restart
+    name: Restart
+    entity_category: diagnostic
+
+sensor:
+  - platform: wifi_signal
+    name: WiFi Signal
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: uptime
+    name: Uptime
+    update_interval: 60s
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: status
+    name: Status
+  - platform: gpio
+    id: ir_power_fault
+    name: IR Power Fault
+    device_class: problem
+    entity_category: diagnostic
+    pin:
+      number: ${ir_fault_gpio}
+      inverted: true
+      mode:
+        input: true
+        # Shared open-drain faults already have a 10k PCB pull-up.
+        pullup: false
+    on_press:
+      - logger.log:
+          level: ERROR
+          format: "IR accessory power fault asserted"
+    on_release:
+      - logger.log:
+          level: INFO
+          format: "IR accessory power healthy"
