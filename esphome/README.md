@@ -44,6 +44,12 @@ the Rev A ESP32-S3 board. Use ESPHome 2026.8.2 or later and the included
 Set `cec_physical_address` for your HDMI port (default HDMI 4). Disconnect the
 old IR blaster first because both devices use CEC logical address 5.
 
+## UPS monitor
+
+[tripplite-ups.yaml](tripplite-ups.yaml) monitors a Tripp Lite UPS over USB
+on the Waveshare ESP32-P4-NANO. Keep [usb_hid_ups](components/usb_hid_ups/)
+alongside the YAML under `components/` when copying it to another builder.
+
 ## Basement Fan
 
 Small DC exhaust blower fan to exhaust fumes from my basement. I use this to extract fumes from my solder station and other burn-y tools.
