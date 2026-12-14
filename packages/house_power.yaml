@@ -1,0 +1,17 @@
+# The Shelly reports both split-phase legs in signed watts.
+template:
+  - sensor:
+      - name: House Power
+        unique_id: house_power_shelly_em1
+        default_entity_id: sensor.house_power
+        device_class: power
+        state_class: measurement
+        unit_of_measurement: W
+        availability: >-
+          {{ is_number(states('sensor.shelly_em1_phase_1_power'))
+             and is_number(states('sensor.shelly_em1_phase_2_power'))
+             and state_attr('sensor.shelly_em1_phase_1_power', 'unit_of_measurement') == 'W'
+             and state_attr('sensor.shelly_em1_phase_2_power', 'unit_of_measurement') == 'W' }}
+        state: >-
+          {{ (states('sensor.shelly_em1_phase_1_power') | float
+              + states('sensor.shelly_em1_phase_2_power') | float) | round(2) }}
